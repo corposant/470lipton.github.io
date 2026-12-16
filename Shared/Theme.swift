@@ -43,6 +43,15 @@ enum Theme {
     /// Secondary text. 5:1 or better on the base and glass in both modes.
     static let muted = Color(light: 0x6E5D4E, dark: 0xAFA3CC, highLight: 0x4E4136, highDark: 0xCEC4E6)
 
+    /// The shadow an open drawer menu rests on: warm brown on cream, deep plum at night.
+    static let drawerLift = Color(uiColor: UIColor { t in
+        t.userInterfaceStyle == .dark ? UIColor(hex: 0x05020F, alpha: 0.55) : UIColor(hex: 0x5A3C1E, alpha: 0.22) })
+    /// Laid over the page while a drawer menu is open, to quieten it. Left out with
+    /// Increase Contrast, where the drawer's firmer outline does the work.
+    static let drawerScrim = Color(uiColor: UIColor { t in
+        if t.accessibilityContrast == .high { return .clear }
+        return t.userInterfaceStyle == .dark ? UIColor(hex: 0x05020F, alpha: 0.28) : UIColor(hex: 0x5A3C1E, alpha: 0.10) })
+
     /// Tiny labels inside panels and on the dark recessed wells.
     static let panelLabel = Color(light: 0x6E5D4E, dark: 0xAFA3CC, highLight: 0x4E4136, highDark: 0xCEC4E6)
 

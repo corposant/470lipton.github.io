@@ -3,8 +3,12 @@ import SwiftUI
 // Nog's menus, drawn in the spirit of the Newton's pickers. The button and its drawer are
 // one piece: when it opens, the button's own outline stretches out to wrap the menu, and
 // the rows slide out from under the button like a drawer on runners (a fade with Reduce
-// Motion). As narrow as the rows allow but never narrower than the button, 40pt rows, a
+// Motion). As narrow as the rows allow but never narrower than the button, 44pt rows, a
 // tick on the left for what's on. Tap a row and the drawer closes.
+//
+// Open, the drawer is a soft thing: its corners round off, it lifts a little off the page
+// on a warm shadow, and the page behind it quietens. The button at its edge is a real
+// Close button, so Voice Control and Switch Control have something to name.
 //
 // The open drawer, button and all, is drawn by `DrawerHost` at the top of the window, so
 // nothing the button sits inside (a scrolling chip row, a card, the top bar) can clip it.
@@ -14,8 +18,13 @@ import SwiftUI
 struct DrawerContext {
     /// The button's width: rows are never narrower.
     let anchorWidth: CGFloat
+    /// The most width there is on screen. Rows keep well inside it at ordinary text
+    /// sizes; at the accessibility sizes they may use all of it, so words wrap, not cut.
+    let maxWidth: CGFloat
     /// The most height the rows can take before they have to scroll.
     let maxHeight: CGFloat
+    /// The drawer has been pulled out (false while it still lies over its button).
+    let isOut: Bool
     /// The drawer's colour, for rows that don't have their own.
     let tint: Color
     /// Closes the drawer (it slides back into the button).
@@ -63,12 +72,17 @@ struct DrawerButton<Label: View>: View {
                 // Follow the button (the Map card rises with the keyboard, say).
                 if isOpen { center.move(to: new) }
             }
+            // An icon-only button reads as its menu's name, not its symbol. A caller's own
+            // label and hint, put on outside, win over these.
+            .accessibilityLabel(title)
+            .accessibilityHint("Opens a menu")
             .accessibilityAddTraits(isOpen ? .isSelected : [])
             .accessibilityFocused($buttonFocused)
             .onChange(of: isOpen) { _, open in
                 if !open, openID != nil {
                     openID = nil
-                    buttonFocused = true
+                    // Next turn of the run loop: the page is readable to VoiceOver again by then.
+                    DispatchQueue.main.async { buttonFocused = true }
                 }
             }
             .onDisappear { if isOpen { center.close() } }
@@ -176,7 +190,19 @@ extension View {
     /// on each sheet that has drawer buttons (a sheet sits above the root's host), with a
     /// scope of its own.
     func drawerHost(scope: String = "root") -> some View {
-        environment(\.drawerScope, scope)
+        modifier(DrawerHosting(scope: scope))
+    }
+}
+
+private struct DrawerHosting: ViewModifier {
+    let scope: String
+    private var center: DrawerCenter { .shared }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.drawerScope, scope)
+            // While a drawer is open, it is all VoiceOver and Switch Control can reach.
+            .accessibilityHidden(center.request?.scope == scope)
             .overlay { DrawerHost(scope: scope) }
     }
 }
@@ -193,7 +219,13 @@ private struct DrawerHost: View {
                     let anchor = request.anchor.offsetBy(dx: -origin.x, dy: -origin.y)
                     // Open upwards from buttons in the lower half (the Map card, the capture tray).
                     let up = anchor.midY > geo.size.height / 2
-                    // Tap anywhere else to close.
+                    // Tap anywhere else to close. The page dims a touch, so the drawer is
+                    // the one thing asking for attention.
+                    Theme.drawerScrim
+                        .opacity(center.isOut ? 1 : 0)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     Color.clear
                         .contentShape(Rectangle())
                         .ignoresSafeArea()
@@ -228,6 +260,12 @@ private struct NewtonDrawer: View {
 
     private let margin: CGFloat = 8
 
+    /// The button's own corners while closed, softer ones once the drawer is out.
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: isOut ? max(request.look.cornerRadius, 18) : request.look.cornerRadius,
+                         style: .continuous)
+    }
+
     var body: some View {
         let look = request.look
         let width = isOut ? max(anchor.width, rows.width) : anchor.width
@@ -246,9 +284,12 @@ private struct NewtonDrawer: View {
             // Paper under the button's own wash, so nothing shows through the drawer.
             ZStack { Theme.base; look.fill }
         }
-        .clipShape(look.shape)
-        .overlay(look.shape.strokeBorder(contrast == .increased ? look.foreground : look.stroke,
-                                         lineWidth: contrast == .increased ? max(look.lineWidth, 2) : look.lineWidth))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(contrast == .increased ? look.foreground : look.stroke,
+                                    lineWidth: contrast == .increased ? max(look.lineWidth, 2) : look.lineWidth))
+        // Lifted a little off the page: one soft, warm shadow for the whole piece.
+        .compositingGroup()
+        .shadow(color: Theme.drawerLift.opacity(isOut ? 1 : 0), radius: 14, y: 6)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(request.title)
         .accessibilityAddTraits(.isModal)
@@ -260,22 +301,29 @@ private struct NewtonDrawer: View {
         .offset(x: anchor.minX - shift, y: up ? 0 : anchor.minY)
     }
 
-    /// The button itself, drawn as the drawer's edge. Tap it to close.
+    /// The button itself, drawn as the drawer's edge. Tap it to close: a real button, so
+    /// VoiceOver, Voice Control ("Tap Close") and Switch Control can all shut the drawer.
     private var cap: some View {
-        request.label
-            .font(request.font)
-            .lineLimit(1)
-            .foregroundStyle(request.look.foreground)
-            .frame(width: anchor.width, height: anchor.height)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: close)
-            .accessibilityHidden(true)
+        Button(action: close) {
+            request.label
+                .font(request.font)
+                .lineLimit(1)
+                .foregroundStyle(request.look.foreground)
+                .frame(width: anchor.width, height: anchor.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close")
+        .accessibilityHint("Closes \(request.title)")
+        // After the rows, whichever way the drawer opens.
+        .accessibilitySortPriority(-1)
     }
 
     /// The rows, in a frame that grows as the drawer opens. They're pinned to the far edge,
     /// so they slide out from under the button rather than unrolling in place.
     private func well(height: CGFloat, room: CGFloat) -> some View {
-        let context = DrawerContext(anchorWidth: anchor.width, maxHeight: max(room, 120),
+        let context = DrawerContext(anchorWidth: anchor.width, maxWidth: max(screen.width - 2 * margin, anchor.width),
+                                    maxHeight: max(room, 120), isOut: isOut,
                                     tint: request.look.foreground, close: close)
         return request.content(context)
             .fixedSize()
@@ -292,7 +340,7 @@ private struct NewtonDrawer: View {
             .overlay(alignment: up ? .bottom : .top) {
                 VStack(spacing: 0) {
                     if !up { hairline }
-                    LinearGradient(colors: [.black.opacity(0.18), .clear],
+                    LinearGradient(colors: [.black.opacity(0.10), .clear],
                                    startPoint: up ? .bottom : .top, endPoint: up ? .top : .bottom)
                         .frame(height: 7)
                     if up { hairline }
@@ -367,14 +415,16 @@ extension DrawerButton {
     }
 }
 
-/// A drawer's rows: tight, 40pt, a tick column only when something can be ticked, an
-/// icon column only when rows have icons. Sections are split by a rule.
+/// A drawer's rows: tight, 44pt, a tick column only when something can be ticked, an
+/// icon column only when rows have icons. Sections are split by a rule. At the
+/// accessibility text sizes the drawer may be as wide as the screen and titles wrap.
 struct DrawerMenuRows: View {
     let sections: [DrawerSection]
     let context: DrawerContext
     var maxWidth: CGFloat = 230
-    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 40
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
     @ScaledMetric(relativeTo: .subheadline) private var iconWidth: CGFloat = 20
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var contentHeight: CGFloat = 0
     /// VoiceOver starts on the first row when the drawer opens.
     @AccessibilityFocusState private var voFocus: String?
@@ -412,8 +462,10 @@ struct DrawerMenuRows: View {
         // Its full height, until that's more than there's room for: then it scrolls.
         .frame(height: min(contentHeight, context.maxHeight))
         // As narrow as the rows allow, never narrower than the button itself.
-        .frame(minWidth: context.anchorWidth, maxWidth: max(context.anchorWidth, maxWidth), alignment: .leading)
-        .onAppear { voFocus = items.first(where: \.isEnabled)?.id }
+        .frame(minWidth: context.anchorWidth,
+               maxWidth: max(context.anchorWidth, typeSize.isAccessibilitySize ? context.maxWidth : maxWidth),
+               alignment: .leading)
+        .drawerFocus(context) { voFocus = items.first(where: \.isEnabled)?.id }
     }
 
     private func row(_ item: DrawerItem) -> some View {
@@ -438,8 +490,9 @@ struct DrawerMenuRows: View {
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.title)
-                        .lineLimit(1)
+                        .nogLineLimit(1, accessibilityLines: 3)
                         .truncationMode(.middle)
+                        .multilineTextAlignment(.leading)
                     if let detail = item.detail {
                         Text(detail)
                             .font(.caption)
@@ -453,7 +506,7 @@ struct DrawerMenuRows: View {
             .font(.subheadline)
             .padding(.leading, 8)
             .padding(.trailing, 10)
-            .padding(.vertical, item.detail == nil ? 0 : 5)
+            .padding(.vertical, item.detail == nil && !typeSize.isAccessibilitySize ? 0 : 5)
             .frame(minHeight: rowHeight)
             // Every row as wide as the menu, so a pressed row inverts edge to edge.
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -471,14 +524,34 @@ struct DrawerMenuRows: View {
     }
 }
 
-/// A Newton-style row: pressed, it inverts (filled with its colour, text in the background colour).
+/// A Newton-style row: pressed, it inverts (filled with its colour, text in the background
+/// colour). The fill is a rounded bar set just inside the drawer's edge, so the press
+/// reads as a soft key going down rather than a hard stripe.
 struct NewtonRowStyle: ButtonStyle {
     let tint: Color
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(configuration.isPressed ? Theme.base : tint)
-            .background(configuration.isPressed ? tint : .clear)
+            .background {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(configuration.isPressed ? tint : .clear)
+                    .padding(.horizontal, 3)
+                    .padding(.vertical, 1)
+            }
+    }
+}
+
+extension View {
+    /// Runs `focus` once the drawer is out and its rows have their full size, so VoiceOver
+    /// lands on a row it can see (not one still tucked under the button).
+    func drawerFocus(_ context: DrawerContext, _ focus: @escaping @MainActor () -> Void) -> some View {
+        task(id: context.isOut) {
+            guard context.isOut else { return }
+            try? await Task.sleep(for: .milliseconds(Calm.reducesMotion ? 60 : 380))
+            guard !Task.isCancelled else { return }
+            focus()
+        }
     }
 }
 
